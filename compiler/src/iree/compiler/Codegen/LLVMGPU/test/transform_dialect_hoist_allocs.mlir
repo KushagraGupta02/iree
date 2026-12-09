@@ -9,9 +9,9 @@ func.func @non_entry_bb_allocs() {
 }
 // CHECK-LABEL: func @non_entry_bb_allocs()
 //  CHECK-NEXT:   %[[ALLOC:.+]] = memref.alloc() : memref<16xi32>
-//  CHECK-NEXT:   memref.dealloc %[[ALLOC]] : memref<16xi32>
 //  CHECK-NEXT:   cf.br ^bb1
 //  CHECK-NEXT:   ^bb1:
+//  CHECK-NEXT:   memref.dealloc %[[ALLOC]] : memref<16xi32>
 //  CHECK-NEXT:   return
 
 module attributes { transform.with_named_sequence } {

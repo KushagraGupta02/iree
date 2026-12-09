@@ -127,6 +127,23 @@ cloneOffsetsSizesAndStrides(OpBuilder &builder,
       loadOp.getMixedSizes(), loadOp.getMixedStrides(), loadOp.getSourceDims());
 }
 
+/// Deallocates `allocation` right before every return of `funcOp`. The entry
+/// block does not necessarily end with a return, e.g. once the function body
+/// has been lowered to a CFG.
+static void createDeallocBeforeReturns(OpBuilder &builder, Location loc,
+                                       mlir::FunctionOpInterface funcOp,
+                                       Value allocation) {
+  OpBuilder::InsertionGuard g(builder);
+  for (Block &block : funcOp.getFunctionBody()) {
+    Operation *terminator = block.getTerminator();
+    if (!terminator->hasTrait<OpTrait::ReturnLike>()) {
+      continue;
+    }
+    builder.setInsertionPoint(terminator);
+    memref::DeallocOp::create(builder, loc, allocation);
+  }
+}
+
 template <typename AllocLikeOpType>
 std::optional<Value> hoistOneStaticallyBoundAllocation(
     mlir::FunctionOpInterface funcOp, OpBuilder &builder, Location loc,
@@ -143,9 +160,7 @@ std::optional<Value> hoistOneStaticallyBoundAllocation(
     Value allocation =
         AllocLikeOpType::create(builder, loc, allocLikeType, alignmentAttr);
     if (std::is_same<AllocLikeOpType, memref::AllocOp>::value) {
-      builder.setInsertionPoint(
-          funcOp.getFunctionBody().front().getTerminator());
-      memref::DeallocOp::create(builder, loc, allocation);
+      createDeallocBeforeReturns(builder, loc, funcOp, allocation);
     }
     return allocation;
   }
@@ -248,8 +263,7 @@ std::optional<Value> hoistOneStaticallyBoundAllocation(
   }
 
   if (std::is_same<AllocLikeOpType, memref::AllocOp>::value) {
-    builder.setInsertionPoint(funcOp.getFunctionBody().front().getTerminator());
-    memref::DeallocOp::create(builder, loc, allocation);
+    createDeallocBeforeReturns(builder, loc, funcOp, allocation);
   }
 
   return subviewOp;

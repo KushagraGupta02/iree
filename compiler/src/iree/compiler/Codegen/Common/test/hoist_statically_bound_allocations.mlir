@@ -249,3 +249,81 @@ func.func @nested_op_scalable_alloc_linalg_use(%arg0 : index) {
 // CHECK-UNBOUNDED-VSCALE-LABEL: func @nested_op_scalable_alloc_linalg_use(
 //       CHECK-UNBOUNDED-VSCALE: scf.for
 //       CHECK-UNBOUNDED-VSCALE:   memref.alloc
+
+// -----
+
+// After lowering to CF, the entry block ends in a branch, so the dealloc for
+// a hoisted alloc has to go before the return instead.
+
+func.func @non_entry_bb_alloc(%cond: i1) {
+  cf.cond_br %cond, ^bb1, ^bb2
+^bb1:
+  %0 = memref.alloc() : memref<8xi8>
+  %c0 = arith.constant 0 : index
+  %c42 = arith.constant 42 : i8
+  memref.store %c42, %0[%c0] : memref<8xi8>
+  memref.dealloc %0 : memref<8xi8>
+  cf.br ^bb2
+^bb2:
+  return
+}
+// CHECK-LABEL: func @non_entry_bb_alloc(
+//  CHECK-NEXT:   %[[ALLOC:.+]] = memref.alloc() : memref<8xi8>
+//  CHECK-NEXT:   cf.cond_br
+//   CHECK-NOT:   memref.dealloc
+//       CHECK:   memref.store %{{.+}}, %[[ALLOC]]
+//   CHECK-NOT:   memref.dealloc
+//       CHECK:   ^bb2:
+//  CHECK-NEXT:   memref.dealloc %[[ALLOC]] : memref<8xi8>
+//  CHECK-NEXT:   return
+
+// -----
+
+func.func @non_entry_bb_alloc_multiple_returns(%cond: i1) {
+  cf.cond_br %cond, ^bb1, ^bb2
+^bb1:
+  %0 = memref.alloc() : memref<8xi8>
+  %c0 = arith.constant 0 : index
+  %c42 = arith.constant 42 : i8
+  memref.store %c42, %0[%c0] : memref<8xi8>
+  memref.dealloc %0 : memref<8xi8>
+  return
+^bb2:
+  return
+}
+// CHECK-LABEL: func @non_entry_bb_alloc_multiple_returns(
+//  CHECK-NEXT:   %[[ALLOC:.+]] = memref.alloc() : memref<8xi8>
+//  CHECK-NEXT:   cf.cond_br
+//       CHECK:   memref.store %{{.+}}, %[[ALLOC]]
+//  CHECK-NEXT:   memref.dealloc %[[ALLOC]] : memref<8xi8>
+//  CHECK-NEXT:   return
+//       CHECK:   ^bb2:
+//  CHECK-NEXT:   memref.dealloc %[[ALLOC]] : memref<8xi8>
+//  CHECK-NEXT:   return
+
+// -----
+
+func.func @non_entry_bb_scalable_alloc(%cond: i1) attributes { vscale_range = #llvm.vscale_range<minRange = 1, maxRange = 16> } {
+  cf.cond_br %cond, ^bb1, ^bb2
+^bb1:
+  %vscale = vector.vscale
+  %c4 = arith.constant 4 : index
+  %c4_vscale = arith.muli %vscale, %c4 : index
+  %0 = memref.alloc(%c4_vscale) : memref<?xi32>
+  %c0 = arith.constant 0 : index
+  %c42 = arith.constant 42 : i32
+  memref.store %c42, %0[%c0] : memref<?xi32>
+  memref.dealloc %0 : memref<?xi32>
+  cf.br ^bb2
+^bb2:
+  return
+}
+// CHECK-LABEL: func @non_entry_bb_scalable_alloc(
+//       CHECK:   %[[ALLOC:.+]] = memref.alloc(%{{.+}}) : memref<?xi32>
+//  CHECK-NEXT:   cf.cond_br
+//   CHECK-NOT:   memref.dealloc
+//       CHECK:   memref.subview %[[ALLOC]]
+//   CHECK-NOT:   memref.dealloc
+//       CHECK:   ^bb2:
+//  CHECK-NEXT:   memref.dealloc %[[ALLOC]] : memref<?xi32>
+//  CHECK-NEXT:   return
