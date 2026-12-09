@@ -607,6 +607,49 @@ hal.executable private @multiple_scf_forall_ops {
 
 // -----
 
+// The second loop has a dimension whose bounds are equal, so it never runs and
+// must not be linearized with a trip count of zero.
+
+#pipeline_layout = #hal.pipeline.layout<constants = 2, bindings = [
+    #hal.pipeline.binding<storage_buffer>]>
+hal.executable private @scf_forall_ops_with_empty_loop {
+  hal.executable.variant public @scf_forall_ops_with_empty_loop target(#hal.executable.target<"", "", {}>) {
+    hal.executable.export public @scf_forall_ops_with_empty_loop layout(#pipeline_layout) count(%arg0: !hal.device, %arg1: index, %arg2 : index) -> (index, index, index) {
+      %x, %y, %z = iree_tensor_ext.dispatch.workgroup_count_from_slice(%arg1, %arg2)
+      hal.return %x, %y, %z : index, index, index
+    }
+    builtin.module {
+      func.func @scf_forall_ops_with_empty_loop() {
+        %cst0 = hal.interface.constant.load layout(#pipeline_layout) ordinal(0) : index
+        %cst1 = hal.interface.constant.load layout(#pipeline_layout) ordinal(1) : index
+        %0 = iree_tensor_ext.dispatch.workload.ordinal %cst0, 0 : index
+        %1 = iree_tensor_ext.dispatch.workload.ordinal %cst1, 1 : index
+        scf.forall (%arg0, %arg1) = (0, 0) to (%0, 64) step(1, 64) {
+          "use"(%arg0, %arg1) : (index, index) -> ()
+          scf.forall.in_parallel {}
+        } {mapping = [#iree_codegen.workgroup_mapping<y>, #iree_codegen.workgroup_mapping<x>]}
+        scf.forall (%arg0, %arg1, %arg2) = (0, %1, 0) to (%0, %1, 64) step(1, 1, 64) {
+          "empty_use"(%arg0, %arg1, %arg2) : (index, index, index) -> ()
+          scf.forall.in_parallel {}
+        } {mapping = [#iree_codegen.workgroup_mapping<z>, #iree_codegen.workgroup_mapping<y>, #iree_codegen.workgroup_mapping<x>]}
+        return
+      }
+    }
+  }
+}
+//      CHECK: hal.executable.export public @scf_forall_ops_with_empty_loop layout
+// CHECK-SAME:     %[[ARG1:[a-zA-z0-9]+]]: index
+//  CHECK-DAG:   %[[C1:.+]] = arith.constant 1
+//      CHECK:   hal.return %[[ARG1]], %[[C1]], %[[C1]]
+//      CHECK: func @scf_forall_ops_with_empty_loop()
+//  CHECK-NOT:   scf.forall
+//      CHECK:   "use"
+//  CHECK-NOT:   affine.delinearize_index
+//  CHECK-NOT:   "empty_use"
+//      CHECK:   return
+
+// -----
+
 #pipeline_layout = #hal.pipeline.layout<constants = 0, bindings = [
     #hal.pipeline.binding<storage_buffer>]>
 hal.executable private @different_rank_scf_forall_ops {

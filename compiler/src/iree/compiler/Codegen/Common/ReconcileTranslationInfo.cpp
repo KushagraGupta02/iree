@@ -28,6 +28,7 @@
 #include "mlir/Analysis/CallGraph.h"
 #include "mlir/Dialect/Affine/Utils.h"
 #include "mlir/Dialect/Arith/Utils/Utils.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 namespace mlir::iree_compiler {
@@ -376,6 +377,23 @@ resolveWorkgroupForAll(RewriterBase &rewriter, scf::ForallOp forallOp,
 
 /// Resolve all `scf.forall`s within a given `funcOp`. If there are multiple
 /// `scf.forall`s they all are resolved to use the same number of workgroups.
+/// Returns true if `forallOp` is known to perform no iterations, i.e. one of
+/// its dimensions has an upper bound that is not greater than its lower bound.
+static bool hasEmptyIterationSpace(scf::ForallOp forallOp) {
+  for (auto [lb, ub] : llvm::zip_equal(forallOp.getMixedLowerBound(),
+                                       forallOp.getMixedUpperBound())) {
+    if (isEqualConstantIntOrValue(lb, ub)) {
+      return true;
+    }
+    std::optional<int64_t> lbCst = getConstantIntValue(lb);
+    std::optional<int64_t> ubCst = getConstantIntValue(ub);
+    if (lbCst && ubCst && *ubCst <= *lbCst) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static LogicalResult
 resolveWorkgroupForAll(RewriterBase &rewriter, FunctionOpInterface funcOp,
                        IREE::Codegen::WorkgroupId deLinearizeFrom) {
@@ -396,6 +414,16 @@ resolveWorkgroupForAll(RewriterBase &rewriter, FunctionOpInterface funcOp,
       return;
     }
     workgroupForAllOps.push_back(forAllOp);
+  });
+
+  // A loop without iterations needs no workgroups. Its trip count of zero
+  // cannot be used as a delinearization basis, so drop it instead.
+  llvm::erase_if(workgroupForAllOps, [&](scf::ForallOp forallOp) {
+    if (forallOp->getNumResults() != 0 || !hasEmptyIterationSpace(forallOp)) {
+      return false;
+    }
+    rewriter.eraseOp(forallOp);
+    return true;
   });
 
   if (workgroupForAllOps.empty()) {
